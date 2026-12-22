@@ -135,3 +135,7 @@ speeds used here, but a motor asked to jump to a high speed may stall.
 `make -C tests` runs the library and the example sketch on a PC against a
 simulated clock, including the full 20 and 30 minute runs. It needs `g++` and
 `make`, but no Arduino hardware.
+
+## License
+
+[MIT](LICENSE)
