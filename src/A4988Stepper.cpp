@@ -9,6 +9,34 @@ constexpr unsigned int DIR_SETUP_US = 2;
 constexpr float MIN_INTERVAL_US = 2 * PULSE_US;
 constexpr float MAX_INTERVAL_US = 2.0e9f;  // fits uint32_t; about 33 min per step
 constexpr float US_PER_MINUTE = 60.0e6f;
+
+// Blocks interrupts while in scope, then restores their previous state. Needed
+// around data shared with run(): 8-bit boards access it one byte at a time.
+class InterruptLock {
+ public:
+#if defined(__AVR__)
+  InterruptLock() : _saved(SREG) { noInterrupts(); }
+  ~InterruptLock() { SREG = _saved; }
+
+ private:
+  const uint8_t _saved;
+#elif defined(__ARM_ARCH_PROFILE) && __ARM_ARCH_PROFILE == 'M'
+  InterruptLock() {
+    __asm__ volatile("mrs %0, primask" : "=r"(_saved));
+    noInterrupts();
+  }
+  ~InterruptLock() {
+    if (_saved == 0) interrupts();
+  }
+
+ private:
+  uint32_t _saved;
+#else
+  // No portable way to read the state: assumes interrupts were on.
+  InterruptLock() { noInterrupts(); }
+  ~InterruptLock() { interrupts(); }
+#endif
+};
 }  // namespace
 
 A4988Stepper::A4988Stepper(uint8_t stepPin, uint8_t dirPin, uint16_t microsteps,
@@ -32,6 +60,7 @@ void A4988Stepper::begin() {
 
 void A4988Stepper::setSpeedRPM(float rpm) {
   if (!(rpm > 0) || _stepsPerRev == 0) {  // !(rpm > 0) also catches NaN
+    InterruptLock lock;
     _rpm = 0;
     _intervalUs = 0;
     return;
@@ -41,8 +70,10 @@ void A4988Stepper::setSpeedRPM(float rpm) {
   if (interval < MIN_INTERVAL_US) interval = MIN_INTERVAL_US;
   if (interval > MAX_INTERVAL_US) interval = MAX_INTERVAL_US;
 
+  InterruptLock lock;
   if (_intervalUs == 0) {
-    _lastStepUs = micros();  // starting from rest: first step after one interval
+    // Starting from rest: first step after one interval.
+    _lastDueUs = _lastPulseUs = micros();
   }
   _rpm = rpm;
   _intervalUs = static_cast<uint32_t>(interval + 0.5f);
@@ -50,17 +81,20 @@ void A4988Stepper::setSpeedRPM(float rpm) {
 
 void A4988Stepper::setDirection(RotationDirection direction) {
   // Keep run() from stepping between the pin change and the setup time.
-  noInterrupts();
+  InterruptLock lock;
   _direction = direction;
   writeDirection();
-  interrupts();
 }
 
 void A4988Stepper::setDirectionInverted(bool inverted) {
-  noInterrupts();
+  InterruptLock lock;
   _inverted = inverted;
   writeDirection();
-  interrupts();
+}
+
+int32_t A4988Stepper::position() const {
+  InterruptLock lock;
+  return static_cast<int32_t>(_position);
 }
 
 void A4988Stepper::writeDirection() {
@@ -83,16 +117,21 @@ void A4988Stepper::run() {
   if (interval == 0) return;
 
   const uint32_t now = micros();
-  const uint32_t elapsed = now - _lastStepUs;  // correct across micros() rollover
+  const uint32_t elapsed = now - _lastDueUs;  // correct across micros() rollover
   if (elapsed < interval) return;
+  // After a late step the next one is due early. Limit that catching up to
+  // twice the set speed, so the motor never gets two steps back to back.
+  if (now - _lastPulseUs < interval / 2) return;
 
   // Schedule from the time this step was due, so lateness does not accumulate.
   // If a whole step was missed, start again from now instead of catching up.
   const bool missedStep = elapsed - interval >= interval;
-  _lastStepUs = missedStep ? now : _lastStepUs + interval;
+  _lastDueUs = missedStep ? now : _lastDueUs + interval;
+  _lastPulseUs = now;
 
   digitalWrite(_stepPin, HIGH);  // the motor moves on this edge
   delayMicroseconds(PULSE_US);
   digitalWrite(_stepPin, LOW);
-  _position = _position + (_direction == CW ? 1u : -1u);
+  // 32-bit constants: plain 1u and -1u are only 16 bits wide on AVR.
+  _position = _position + (_direction == CW ? UINT32_C(1) : UINT32_MAX);
 }

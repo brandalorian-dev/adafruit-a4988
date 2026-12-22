@@ -103,7 +103,9 @@ void loop() {
 ```
 
 Anything slow in `loop()` delays steps. The example avoids this by calling
-`run()` from an `mbed::Ticker` timer interrupt.
+`run()` from an `mbed::Ticker` timer interrupt. It changes the speeds from a
+second one, because on the Nano 33 BLE `Serial.print()` can block `loop()` for as
+long as the computer is asleep with the Serial Monitor open.
 
 | Method | Purpose |
 |---|---|

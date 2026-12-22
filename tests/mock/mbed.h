@@ -1,4 +1,4 @@
-// Fake mbed Ticker and nRF52840 clock registers. The test calls the ticker.
+// Fake mbed Ticker and nRF52840 clock registers. The test calls the tickers.
 #pragma once
 
 #include <chrono>

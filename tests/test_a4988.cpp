@@ -74,15 +74,23 @@ double turns(const A4988Stepper& motor) {
   return static_cast<double>(motor.position()) / motor.stepsPerRev();
 }
 
-// Runs the sketch: the ticker at its own period, loop() every millisecond.
-void runSketch(double seconds) {
+// Runs the sketch: each ticker at its own period, loop() every millisecond.
+// With loopBlocked, loop() is stuck, as in a Serial.print() that never returns.
+void runSketch(double seconds, bool loopBlocked = false) {
+  static uint64_t nextSpeedUpdate = 0;
+  const uint64_t speedPeriod =
+      static_cast<uint64_t>(std::chrono::microseconds(speedTicker.period).count());
   const uint64_t period = static_cast<uint64_t>(stepTicker.period.count());
   const uint64_t end = nowUs + static_cast<uint64_t>(seconds * 1e6);
   uint64_t tick = nowUs, nextLoop = nowUs;
   while (tick < end) {
     nowUs = std::max(nowUs, tick);
     stepTicker.callback();
-    if (tick >= nextLoop) {
+    if (tick >= nextSpeedUpdate) {
+      speedTicker.callback();
+      nextSpeedUpdate = tick + speedPeriod;
+    }
+    if (!loopBlocked && tick >= nextLoop) {
       loop();
       nextLoop += 1000;
     }
@@ -189,6 +197,39 @@ void testStallDoesNotBurst() {
   CHECK(motor.position() == before + 1);
 }
 
+// A delay of any length must not cause two steps in quick succession.
+void testLateStepsKeepMinimumGap() {
+  for (uint64_t delayUs = 100; delayUs < 8000; delayUs += 50) {
+    resetPins();
+    A4988Stepper motor(20, 21);
+    motor.begin();
+    motor.setSpeedRPM(10);
+    poll(motor, 1875 * 2 + 10);
+    nowUs += delayUs;
+    poll(motor, 1875 * 6);
+    const auto& rises = pins[20].rises;
+    CHECK(rises.size() >= 7);
+    for (size_t i = 1; i < rises.size(); ++i)
+      CHECK(rises[i] - rises[i - 1] >= 1875 / 2);
+  }
+}
+
+// Polling slowly makes single steps late but must not lower the average speed.
+void testCoarsePollingKeepsAverageSpeed() {
+  for (const uint64_t pollUs : {100, 400, 900, 1500, 1800}) {
+    resetPins();
+    A4988Stepper motor(20, 21);
+    motor.begin();
+    motor.setSpeedRPM(10);
+    const uint64_t start = nowUs;
+    for (uint64_t t = 0; t < 1875 * 1000; t += pollUs) {
+      nowUs = start + t;
+      motor.run();
+    }
+    CHECK_NEAR(motor.position(), 1000, 2);
+  }
+}
+
 // ---- Sketch tests --------------------------------------------------------
 void testUseCase(char key, double minutes, Turns expected, bool finishes) {
   const Turns start = turnsNow();
@@ -233,6 +274,28 @@ void testDecayIsLinearAndLeftIsConstant() {
   runSketch(0.01);
 }
 
+// The computer sleeps with the Serial Monitor open one minute into use case 2.
+void testBlockedSerialDoesNotAffectMotors() {
+  const Turns start = turnsNow();
+  Serial.input.push_back('2');
+  runSketch(60);
+  runSketch(9 * 60, true);
+  CHECK_NEAR(Motor_right.speedRPM(), 5, 0.002);
+  runSketch(10 * 60 + 1, true);
+  const Turns end = turnsNow();
+  CHECK_NEAR(end.right - start.right, 100, 0.05);
+  CHECK_NEAR(end.left - start.left, -100, 0.05);
+  CHECK_NEAR(end.paper - start.paper, 20, 0.05);
+  runSketch(60, true);
+  CHECK(turnsNow().left == end.left && turnsNow().paper == end.paper);
+
+  Serial.output.clear();
+  runSketch(1);  // the computer wakes: the end of the run is reported once
+  const size_t at = Serial.output.find("finished");
+  CHECK(at != std::string::npos);
+  CHECK(Serial.output.find("finished", at + 1) == std::string::npos);
+}
+
 int main() {
   testStepIntervals();
   testDirection();
@@ -240,6 +303,8 @@ int main() {
   testEnablePin();
   testMicrosRollover();
   testStallDoesNotBurst();
+  testLateStepsKeepMinimumGap();
+  testCoarsePollingKeepsAverageSpeed();
 
   resetPins();
   setup();
@@ -250,6 +315,7 @@ int main() {
   testUseCase('2', 20, {100, -100, 20}, true);
   testUseCase('3', 30, {225, -112.5, 60}, true);
   testDecayIsLinearAndLeftIsConstant();
+  testBlockedSerialDoesNotAffectMotors();
 
   if (failures == 0) std::puts("All tests passed");
   else std::printf("%d check(s) FAILED\n", failures);

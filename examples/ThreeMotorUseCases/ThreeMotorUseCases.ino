@@ -15,18 +15,24 @@ A4988Stepper Motor_right(4,   5);  // Motor2
 A4988Stepper Motor_paper(6,   7);  // Motor3
 
 const std::chrono::microseconds STEP_CHECK_PERIOD(100);
-const uint32_t SPEED_UPDATE_MS = 100;
+const std::chrono::milliseconds SPEED_UPDATE_PERIOD(100);
 const uint32_t STATUS_MS = 10000;
 
+// Timer interrupts step the motors, change their speeds and end the use case.
+// None of that may depend on loop(): Serial.print() can block it for as long as
+// the computer is asleep with the Serial Monitor open.
 mbed::Ticker stepTicker;
+mbed::Ticker speedTicker;
 
-const UseCase* activeUseCase = nullptr;  // nullptr = stopped
-uint32_t startMs = 0;
-uint32_t lastSpeedUpdateMs = 0;
+// Shared with updateSpeeds(), which does nothing while activeUseCase is nullptr.
+const UseCase* volatile activeUseCase = nullptr;  // nullptr = stopped
+volatile uint32_t startMs = 0;
+volatile bool useCaseFinished = false;  // set by updateSpeeds(), for loop()
+
 uint32_t lastStatusMs = 0;
 bool serialWasConnected = false;
 
-// Timer interrupt: keeps the motors stepping whatever loop() is doing.
+// Timer interrupt, every STEP_CHECK_PERIOD.
 void stepMotors() {
   Motor_left.run();
   Motor_right.run();
@@ -53,16 +59,32 @@ void stopMotors() {
   setSpeeds({0, 0, 0, true});  // stopped motors stay energised and hold position
 }
 
+// Timer interrupt, every SPEED_UPDATE_PERIOD. Must not print.
+void updateSpeeds() {
+  const UseCase* useCase = activeUseCase;
+  if (useCase == nullptr) return;
+
+  useCrystalClock();
+  const MotorSpeeds speeds = speedsAt(*useCase, millis() - startMs);
+  if (speeds.finished) {
+    stopMotors();
+    useCaseFinished = true;
+  } else {
+    setSpeeds(speeds);
+  }
+}
+
 void startUseCase(int number) {
   stopMotors();
+  useCaseFinished = false;
   const UseCase& useCase = USE_CASES[number - 1];
   Motor_right.setDirection(useCase.Motor_right_direction);
   Motor_left.setDirection(useCase.Motor_left_direction);
   Motor_paper.setDirection(useCase.Motor_paper_direction);
 
-  startMs = lastSpeedUpdateMs = lastStatusMs = millis();
-  activeUseCase = &useCase;
+  startMs = lastStatusMs = millis();
   setSpeeds(speedsAt(useCase, 0));
+  activeUseCase = &useCase;  // last, because updateSpeeds() takes over from here
 
   Serial.print("Started use case ");
   Serial.println(number);
@@ -103,6 +125,7 @@ void handleSerial() {
       startUseCase(key - '0');
     } else if (key == 's' || key == 'S') {
       stopMotors();
+      useCaseFinished = false;
       Serial.println("Stopped, holding position");
     } else if (key > ' ') {  // ignore line endings and spaces
       printMenu();
@@ -110,23 +133,13 @@ void handleSerial() {
   }
 }
 
-void updateUseCase() {
-  if (activeUseCase == nullptr) return;
-
-  const uint32_t now = millis();
-  if (now - lastSpeedUpdateMs >= SPEED_UPDATE_MS) {
-    lastSpeedUpdateMs = now;
-    useCrystalClock();
-    const MotorSpeeds speeds = speedsAt(*activeUseCase, now - startMs);
-    if (speeds.finished) {
-      stopMotors();
-      Serial.println("Use case finished, holding position");
-      return;
-    }
-    setSpeeds(speeds);
+void reportProgress() {
+  if (useCaseFinished) {
+    useCaseFinished = false;
+    Serial.println("Use case finished, holding position");
   }
-  if (now - lastStatusMs >= STATUS_MS) {
-    lastStatusMs = now;
+  if (activeUseCase != nullptr && millis() - lastStatusMs >= STATUS_MS) {
+    lastStatusMs = millis();
     printStatus();
   }
 }
@@ -142,9 +155,10 @@ void setup() {
   //   Motor_left.setDirectionInverted(true);
 
   stepTicker.attach(stepMotors, STEP_CHECK_PERIOD);
+  speedTicker.attach(updateSpeeds, SPEED_UPDATE_PERIOD);
 }
 
 void loop() {
   handleSerial();
-  updateUseCase();
+  reportProgress();
 }

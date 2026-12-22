@@ -40,12 +40,12 @@ class A4988Stepper {
   void disable();
 
   // Microsteps sent since begin(): CW counts up, CCW counts down.
-  int32_t position() const { return static_cast<int32_t>(_position); }
+  int32_t position() const;
   uint32_t stepsPerRev() const { return _stepsPerRev; }
 
   // Sends one step if one is due. Call it more often than the step rate, from
-  // either loop() or a timer interrupt, but not both. All other methods must be
-  // called from normal code, not from an interrupt.
+  // either loop() or a timer interrupt, but not both. The other methods can be
+  // used while run() is being called from an interrupt.
   void run();
 
  private:
@@ -63,6 +63,7 @@ class A4988Stepper {
   // Shared with run(), which may be executing in an interrupt.
   volatile RotationDirection _direction = CW;
   volatile uint32_t _intervalUs = 0;  // 0 = stopped
-  volatile uint32_t _lastStepUs = 0;
-  volatile uint32_t _position = 0;    // unsigned so that wraparound is defined
+  volatile uint32_t _lastDueUs = 0;    // when the last step was scheduled
+  volatile uint32_t _lastPulseUs = 0;  // when the last step was sent
+  volatile uint32_t _position = 0;  // unsigned so that wraparound is defined
 };
