@@ -1,4 +1,9 @@
 // Runs the real library and the real example sketch against a simulated clock.
+//
+// This runs on a PC, not on the Nano: type "make -C tests" in the project folder.
+// The Arduino functions are replaced by the fakes below. They record what happens
+// on each pin, and time only moves when the test moves it, so a 30 minute run
+// takes less than a second.
 #include <Arduino.h>
 
 #include <algorithm>
@@ -43,6 +48,8 @@ void printStatus();
 #include "../examples/ThreeMotorUseCases/ThreeMotorUseCases.ino"
 
 // ---- Helpers -------------------------------------------------------------
+// CHECK reports a failure if its condition is false. CHECK_NEAR allows the value
+// to differ from the expected one by up to the given tolerance.
 int failures = 0;
 #define CHECK(cond)                                         \
   do {                                                      \
